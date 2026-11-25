@@ -236,51 +236,73 @@ def tracker_rows(data, today):
         days = max(1, (e - s).days) if e else (today - s).days
         info = unit_info(t.get("unit"))
         base = t["qty"] * info[1] if (t.get("qty") and info) else None
-        rows.append({**t, "done": e is not None, "days": days, "dim": info[0] if info else None, "base": base,
-                     "rate": base / days if (e and base) else None, "cost_day": t["amount"] / days if e else None})
+        amt = t.get("amount")
+        rows.append({**t, "brand": t.get("brand", ""), "done": e is not None, "days": days,
+                     "dim": info[0] if info else None, "base": base,
+                     "rate": base / days if (e and base) else None,
+                     "cost_day": amt / days if (e and amt) else None})
     return rows
 
 
+def _peers(rows, t):
+    """同一物品以往用完的记录里，找最像的一批：同品牌同规格 > 同规格 > 同物品。"""
+    prev = [r for r in rows if r["done"] and r["id"] != t["id"] and r["item"] == t["item"]
+            and (not t.get("end") or r["end"] < t["end"])]
+    size = lambda r: (r.get("qty"), r.get("unit"))
+    if t.get("qty"):
+        a = [r for r in prev if r["brand"] == t["brand"] and size(r) == size(t)]
+        if a:
+            return a, "同品牌同规格"
+        b = [r for r in prev if size(r) == size(t)]
+        if b:
+            return b, "同规格"
+    return prev, "同物品"
+
+
 def tracker_expect(rows, t):
-    """同一物品以往用完的记录，估计这一件大概能用多少天；没有以往记录返回 None。"""
-    prev = [r for r in rows if r["done"] and r["item"] == t["item"] and r["id"] != t["id"]]
-    if not prev:
-        return None
-    rates = [r["rate"] for r in prev if r["rate"] and r["dim"] == t["dim"]]
+    """这一件大概能用多少天，返回 (天数, 依据)；没有以往记录返回 (None, "")。"""
+    peers, basis = _peers(rows, t)
+    if not peers:
+        return None, ""
+    if basis != "同物品":
+        return _avg([r["days"] for r in peers]), basis
+    rates = [r["rate"] for r in peers if r["rate"] and r["dim"] == t["dim"]]
     if t["base"] and rates:
-        return t["base"] / _avg(rates)
-    return _avg([r["days"] for r in prev])
+        return t["base"] / _avg(rates), basis
+    return _avg([r["days"] for r in peers]), basis
 
 
 def tracker_notes(data, today, start=None, end=None):
-    """温馨提示：新用完的和以往比快了还是慢了；使用中的快用完了或比平时久。"""
+    """温馨提示：新用完的和以往比快了还是慢了；使用中的快用完了就提醒备货。"""
     rows, out = tracker_rows(data, today), []
-    fin = [r for r in rows if r["done"]]
-    for t in sorted(fin, key=lambda r: r["end"]):
+    for t in sorted([r for r in rows if r["done"]], key=lambda r: r["end"]):
         if start and not (str(start) <= t["end"] <= str(end)):
             continue
-        prev = [r for r in fin if r["item"] == t["item"] and r["end"] < t["end"]]
-        if not prev:
+        peers, basis = _peers(rows, t)
+        if not peers:
             continue
-        rates = [r["rate"] for r in prev if r["rate"] and r["dim"] == t["dim"]]
-        avgd = _avg([r["days"] for r in prev])
-        if t["rate"] and rates:
-            ratio, basis = t["rate"] / _avg(rates), "（按每天用量算）"
+        avgd = _avg([r["days"] for r in peers])
+        rates = [r["rate"] for r in peers if r["rate"] and r["dim"] == t["dim"]]
+        if basis == "同物品" and t["rate"] and rates:
+            ratio, how = t["rate"] / _avg(rates), "（按每天用量算）"
         else:
-            ratio, basis = avgd / t["days"], ""
+            ratio, how = avgd / t["days"], ""
+        who = f"「{t['item']}{'·' + t['brand'] if t['brand'] else ''}」"
         if ratio >= 1.25:
-            out.append(f"「{t['item']}」这次用了 {t['days']} 天，比以往（平均约 {avgd:.0f} 天）用得快约 {(ratio - 1) * 100:.0f}%{basis}，是不是用量变大了？")
+            out.append(f"{who}这次用了 {t['days']} 天，比以往{basis}（平均约 {avgd:.0f} 天）用得快约 {(ratio - 1) * 100:.0f}%{how}，是不是用量变大了？")
         elif ratio <= 0.8:
-            out.append(f"「{t['item']}」这次用了 {t['days']} 天，比以往（平均约 {avgd:.0f} 天）用得慢约 {(1 - ratio) * 100:.0f}%{basis}，用量变少了，留意保质期或是不是买多了。")
+            out.append(f"{who}这次用了 {t['days']} 天，比以往{basis}（平均约 {avgd:.0f} 天）用得慢约 {(1 - ratio) * 100:.0f}%{how}，用量变少了，留意保质期或是不是买多了。")
     if start is None or start <= today <= end:
         for t in [r for r in rows if not r["done"]]:
-            exp = tracker_expect(rows, t)
+            exp, basis = tracker_expect(rows, t)
             if not exp:
                 continue
+            who = f"「{t['item']}{'·' + t['brand'] if t['brand'] else ''}」"
+            left = exp - t["days"]
             if t["days"] >= exp * 1.2:
-                out.append(f"「{t['item']}」已经用了 {t['days']} 天，比以往（约 {exp:.0f} 天）久，可能用得比平时慢；用完了记得点「已用完」。")
-            elif t["days"] >= exp * 0.85:
-                out.append(f"「{t['item']}」按以往的速度快用完了（约 {exp:.0f} 天），留意补货。")
+                out.append(f"{who}已经用了 {t['days']} 天，比以往{basis}（约 {exp:.0f} 天）久，可能用得比平时慢；用完了记得点「已用完」。")
+            elif left <= 7:
+                out.append(f"{who}按以往{basis}的速度，约 {max(0, round(left))} 天后用完，该备货了。")
     return out
 
 
