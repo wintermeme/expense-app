@@ -43,7 +43,7 @@ html, body, .stApp, .stApp p, .stApp label, .stApp li, .stApp h1, .stApp h2, .st
 .stApp .stButton > button, .stApp .stDownloadButton > button {{ border-radius: 999px; }}
 .st-key-cal [data-testid="stHorizontalBlock"] {{ flex-wrap: nowrap !important; gap: 4px !important; }}
 .st-key-cal [data-testid="stColumn"] {{ min-width: 0 !important; flex: 1 1 0 !important; width: auto !important; }}
-.st-key-cal button {{ min-height: 2.5rem; padding: 0; border: none; background: transparent; border-radius: 10px; }}
+.st-key-cal button {{ min-height: 3.2rem; padding: 2px 0; border: none; background: transparent; border-radius: 10px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0; }}
 .st-key-rpcal [data-testid="stHorizontalBlock"] {{ flex-wrap: nowrap !important; gap: 4px !important; }}
 .st-key-rpcal [data-testid="stColumn"] {{ min-width: 0 !important; flex: 1 1 0 !important; width: auto !important; }}
 .st-key-rpcal button {{ min-height: 2.5rem; padding: 0; border: none; background: transparent; border-radius: 10px; }}
@@ -263,13 +263,17 @@ def chips(options, target, n=6, fmt=None):
 
 
 def field(label, options, key, placeholder="点这里输入", init=None, n=6):
-    """文字输入框 + 下面一排常用内容。内容完全由你自己输入或点选。"""
+    """可以打字的输入框：打几个字，记录里有一样的就弹出匹配的选项；没有就回车加入新的。下面一排是常用内容。
+    不会自动填写，内容完全由你自己输入或点选。"""
     ss = st.session_state
-    if key + "_t" not in ss:
-        ss[key + "_t"] = ss.get(key, init) or ""
-    st.text_input(label, key=key + "_t", placeholder=placeholder)
-    chips(options, key + "_t", n)
-    ss[key] = txt(ss[key + "_t"]) or None
+    base = [o for o in dict.fromkeys(options) if o]
+    if key + "_sel" not in ss:
+        ss[key + "_sel"] = ss.get(key, init) or None
+    cur = ss[key + "_sel"]
+    st.selectbox(label, base + ([cur] if cur and cur not in base else []), index=None, accept_new_options=True,
+                 placeholder=placeholder, key=key + "_sel")
+    chips(base, key + "_sel", n)
+    ss[key] = txt(ss[key + "_sel"]) or None
     return ss[key]
 
 
@@ -332,7 +336,7 @@ NOKB = r"""<script>
     window.__nokb = 1;
     var SEL = 'input[role=combobox], [data-testid=stSelectbox] input, [data-baseweb=select] input, [data-testid=stDateInput] input';
     var BOX = '[data-testid=stSelectbox], [data-baseweb=select], [data-testid=stDateInput]';
-    var TYPE = '[data-testid=stMultiSelect]';
+    var TYPE = '[data-testid=stMultiSelect], [class*="st-key-"][class*="_sel"]';
     var NAMES = {january:1,february:2,march:3,april:4,may:5,june:6,july:7,august:8,september:9,october:10,november:11,december:12};
     function fix() {
       document.querySelectorAll(SEL).forEach(function (i) {
@@ -371,6 +375,22 @@ NOKB = r"""<script>
       });
     }
     window.__markDays = markDays;
+    function enterPicksMatch(e) {
+      if (e.key !== 'Enter') return;
+      var t = e.target;
+      if (!t || !t.getAttribute || t.getAttribute('role') !== 'combobox' || !t.closest(TYPE)) return;
+      var opts = document.querySelectorAll('[role=option]');
+      var typed = (t.value || '').trim();
+      if (opts.length > 1 && typed) {
+        var first = opts[0].textContent.trim();
+        if (first !== typed && first.slice(-typed.length) === typed) {
+          e.preventDefault();
+          e.stopPropagation();
+          opts[1].click();
+        }
+      }
+    }
+    document.addEventListener('keydown', enterPicksMatch, true);
     document.addEventListener('touchstart', early, true);
     document.addEventListener('mousedown', early, true);
     new MutationObserver(function () { fix(); markDays(); }).observe(document.body, {childList: true, subtree: true});
@@ -844,11 +864,19 @@ def calendar_pick():
     marked = {o["date"] for o in data["orders"]} | {b["date"] for b in data["bills"]}
     css = [f".st-key-cal_{k} button {{ background: rgba(111,120,184,.30) !important; font-weight: 700; }}"
            for k in marked if k.startswith(ym)]
+    tot = {}
+    for o in data["orders"]:
+        if o["date"].startswith(ym):
+            tot[o["date"]] = tot.get(o["date"], 0) + sum(i["amount"] - (i.get("refund") or 0) for i in o["items"]) + sum(e["amount"] for e in o.get("extras", []))
+    for k, v in tot.items():
+        amt = f"{v / 10000:.1f}万" if abs(v) >= 10000 else f"{v:.0f}"
+        css.append(f'.st-key-cal_{k} button::after {{ content: "{amt}"; font-size: .66rem; line-height: 1; margin-top: 3px; font-weight: 500; opacity: .8; }}')
     css.append(f".st-key-cal_{today} button {{ box-shadow: inset 0 0 0 1.5px #6F78B8; }}")
     css.append(f".st-key-cal_{ss['cal_sel']} button {{ background: #6F78B8 !important; }} "
-               f".st-key-cal_{ss['cal_sel']} button p {{ color: #fff !important; }}")
+               f".st-key-cal_{ss['cal_sel']} button p {{ color: #fff !important; }} "
+               f".st-key-cal_{ss['cal_sel']} button::after {{ color: #fff; opacity: .9; }}")
     st.markdown("<style>" + "".join(css) + "</style>", unsafe_allow_html=True)
-    st.markdown("日期", help="有底色的日子记过账；深色是当前查看的日子，带框的是今天")
+    st.markdown("日期", help="有底色的日子记过账，日期下面的数字是当天总支出；深色是当前查看的日子，带框的是今天")
     with st.container(key="cal"):
         h1, h2, h3 = st.columns(3)
         if h1.button("‹", key="cal_prev", width="stretch"):
